@@ -16,8 +16,6 @@
   <a href="#-watch-it-in-action"><b>▶ Videos</b></a> &nbsp;·&nbsp;
   <a href="#download-and-install-windows-10--11-64-bit"><b>Download</b></a> &nbsp;·&nbsp;
   <a href="#what-it-does"><b>Features</b></a> &nbsp;·&nbsp;
-  <a href="#run-from-the-source-code"><b>Run from source</b></a> &nbsp;·&nbsp;
-  <a href="#build-the-windows-download-yourself"><b>Build</b></a> &nbsp;·&nbsp;
   <a href="#licence"><b>Licence</b></a>
 </p>
 
@@ -58,8 +56,39 @@ Your work is saved in **`Documents\Stickman Studio`**. Nothing needs installing:
 inside the folder. To uninstall, delete the folder.
 
 > **"Windows protected your PC"?** The app isn't code-signed yet, so Windows SmartScreen warns about it the first
-> time. Click **More info → Run anyway**. The full source code is in this repository, and you can build the
-> .exe yourself (see below).
+> time. Click **More info → Run anyway**. The full source code is in this repository, and you can make the
+> .exe yourself (see **Other ways to get Stickman Studio** just below).
+
+<details>
+<summary><b>Other ways to get Stickman Studio (optional)</b></summary>
+
+<br>
+
+You don't need these: the download above is all you need. They're here for anyone who'd rather run the app
+straight from this code, or make the download themselves instead of trusting the one on the Releases page.
+Both need [Python](https://www.python.org/downloads/) 3.11 or newer on Windows.
+
+### Run it straight from the code
+
+```
+py -m pip install -r requirements.txt
+py stickman_studio\studio.py
+```
+
+Or double-click `Run Stickman Studio.bat`. Options: `--images <folder>` (where moves are kept), and drag a video,
+GIF or pictures onto the .bat to open them.
+
+### Make the download yourself
+
+```
+py -m pip install -r requirements.txt pyinstaller
+py build_exe.py
+```
+
+This makes `dist\Stickman Studio\` (the .exe with its own Python built in, and the app's scripts in `app\`) and a
+ready-to-use `.zip`.
+
+</details>
 
 ## What it does
 
@@ -89,28 +118,6 @@ JSON metadata (frame positions, timing and pivots) for Unity and other engines.
 ![A sprite sheet of the black fighter's attack, exported from the duel](docs/sprite_sheet_example.png)
 
 **Skeleton:** 12 joints, plus 6 optional ones (shoulders, hand tips and toes) you can add only where you need them.
-
-## Run from the source code
-
-Needs Python 3.11 or newer (developed on 3.14) on Windows.
-
-```
-py -m pip install -r requirements.txt
-py stickman_studio\studio.py
-```
-
-Or double-click `Run Stickman Studio.bat`. Options: `--images <folder>` (where moves are kept), and drag a video,
-GIF or pictures onto the .bat to open them.
-
-## Build the Windows download yourself
-
-```
-py -m pip install -r requirements.txt pyinstaller
-py build_exe.py
-```
-
-This makes `dist\Stickman Studio\` (the .exe with its own Python built in, and the app's scripts in `app\`) and a
-ready-to-upload `.zip`.
 
 ## Licence
 
