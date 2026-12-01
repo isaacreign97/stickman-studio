@@ -13,6 +13,7 @@
 </p>
 
 <p align="center">
+  <a href="#-watch-it-in-action"><b>▶ Videos</b></a> &nbsp;·&nbsp;
   <a href="#download-and-install-windows-10--11-64-bit"><b>Download</b></a> &nbsp;·&nbsp;
   <a href="#what-it-does"><b>Features</b></a> &nbsp;·&nbsp;
   <a href="#run-from-the-source-code"><b>Run from source</b></a> &nbsp;·&nbsp;
@@ -35,6 +36,17 @@
 
 Stickman Studio is a free Windows app for making 2D stickman animation. No AI, no account, no internet:
 everything is plain geometry running on your own computer.
+
+## ▶ Watch it in action
+
+**Setup (2 min):** download, unzip and run, including what to click if Windows says "Windows protected your PC".
+
+https://github.com/user-attachments/assets/6df2cdf8-008c-4e43-9174-22a69ac86fef
+
+**Showcase (5½ min):** one move made from start to finish in Source, Trace and Review, then posing, drawing,
+painting a prop and rigging your own character in Animate, and how the sword duel was built.
+
+https://github.com/user-attachments/assets/22fc7c46-6581-42ae-a4b8-c7b8aa7fd0ac
 
 ## Download and install (Windows 10 / 11, 64-bit)
 
