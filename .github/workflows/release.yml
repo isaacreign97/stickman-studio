@@ -1,10 +1,18 @@
-# Builds the Windows download on a Windows machine and puts it on a DRAFT release, for a tag like v3.4.
-# The release notes are read from .github/release-notes/<tag>.md. Check the draft, then publish it.
+# Builds the Windows download on a Windows machine and puts it on a DRAFT release.
+# Start it either way:
+#   * on GitHub: Actions -> Windows release -> Run workflow (no commands needed), or
+#   * by pushing a tag like v3.4, or
+#   * by itself, when a change to studio.py (a new VERSION) or to this file reaches main: then only if that
+#     version has no release yet, so an existing release is never changed by an ordinary push.
+# The version comes from VERSION in stickman_studio/studio.py; the release notes from
+# .github/release-notes/v<version>.md. Check the draft, then publish it (that makes the tag if there isn't one).
 name: Windows release
 
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths: ["stickman_studio/studio.py", ".github/workflows/release.yml"]   # a new version on main
   workflow_dispatch:
 
 permissions:
@@ -56,12 +64,23 @@ jobs:
           path: dist/Stickman-Studio-*-windows-x64.zip
 
       - name: Draft release
-        if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "${{ github.ref_name }}"
-          $ver = $tag.TrimStart("v")
+          $ver = (Select-String -Path stickman_studio\studio.py -Pattern '^VERSION = "([^"]+)"').Matches[0].Groups[1].Value
+          $tag = "v$ver"
           $zip = (Get-ChildItem dist\Stickman-Studio-*-windows-x64.zip).FullName
-          gh release create $tag $zip --draft --title "Stickman Studio $ver" --notes-file ".github/release-notes/$tag.md"
+          $notes = ".github/release-notes/$tag.md"
+          if (-not (Test-Path $notes)) { $notes = $null }
+          $existing = @(gh release list --limit 100 --json tagName | ConvertFrom-Json | ForEach-Object { $_.tagName }) -contains $tag
+          if ($existing -and "${{ github.ref_type }}" -eq "branch" -and "${{ github.event_name }}" -eq "push") {
+            "$tag already has a release: nothing to do (Run workflow or a tag push replaces its zip)"
+          } elseif ($existing) {
+            gh release upload $tag $zip --clobber
+            "Added the zip to the existing $tag release"
+          } elseif ($notes) {
+            gh release create $tag $zip --draft --target $env:GITHUB_SHA --title "Stickman Studio $ver" --notes-file $notes
+          } else {
+            gh release create $tag $zip --draft --target $env:GITHUB_SHA --title "Stickman Studio $ver" --notes ""
+          }
