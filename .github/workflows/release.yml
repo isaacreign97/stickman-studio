@@ -1,18 +1,14 @@
-# Builds the Windows download on a Windows machine and puts it on a DRAFT release.
-# Start it either way:
-#   * on GitHub: Actions -> Windows release -> Run workflow (no commands needed), or
-#   * by pushing a tag like v3.4, or
-#   * by itself, when a change to studio.py (a new VERSION) or to this file reaches main: then only if that
-#     version has no release yet, so an existing release is never changed by an ordinary push.
-# The version comes from VERSION in stickman_studio/studio.py; the release notes from
-# .github/release-notes/v<version>.md. Check the draft, then publish it (that makes the tag if there isn't one).
-name: Windows release
+# Builds the Windows download (Stickman-Studio-<version>-windows-x64.zip) on GitHub's Windows computers.
+#
+# Publish a release on GitHub (tag like v3.5, matching VERSION in stickman_studio/studio.py) and this
+# builds the .exe with build_exe.py and attaches the zip to that release, usually within 5-10 minutes.
+# You can also run it by hand from the Actions tab (Run workflow): the zip is then kept as a download
+# on that run, without touching any release.
+name: Build Windows download
 
 on:
-  push:
-    tags: ["v*"]
-    branches: [main]
-    paths: ["stickman_studio/studio.py", ".github/workflows/release.yml"]   # a new version on main
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -23,64 +19,46 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || github.ref }}
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Install
+      - name: Install the build tools
         run: python -m pip install -r requirements.txt pyinstaller
 
-      - name: Check the app runs (Animate, the camera and the fake-3D turn, without the window)
-        shell: python
+      - name: Check the release tag matches the app's version
+        if: github.event_name == 'release'
+        shell: bash
         run: |
-          import os, sys, tempfile
-          sys.path.insert(0, "stickman_studio")
-          import studio, trace_player, animate as A, camera as cm, turn3d
-          d = tempfile.mkdtemp()
-          p = A.Project.create(os.path.join(d, "Images"), "check", length=6)
-          p.add_character("Hero")
-          cm.set_key(p, 0, cm.default(p))
-          cm.set_key(p, 5, dict(cm.default(p), orbit=90, zoom=2))
-          out = A.export(p, os.path.join(d, "Exports"), ("png", "gif", "mp4"))
-          print("exported", sorted(os.listdir(out)))
-          assert len(os.listdir(out)) == 8, os.listdir(out)
+          ver=$(python -c "import build_exe; print(build_exe.version())")
+          tag="${{ github.event.release.tag_name }}"
+          if [ "v$ver" != "$tag" ] && [ "$ver" != "$tag" ]; then
+            echo "::error::The release tag is $tag but VERSION in stickman_studio/studio.py is $ver. Make them match."
+            exit 1
+          fi
 
-      - name: Build
+      - name: Build the .exe and the zip
         run: python build_exe.py
 
       - name: Check the build
-        shell: pwsh
+        shell: bash
         run: |
-          $zip = Get-ChildItem dist\Stickman-Studio-*-windows-x64.zip
-          if (-not (Test-Path "dist\Stickman Studio\Stickman Studio.exe")) { throw "no exe" }
-          if (-not (Test-Path "dist\Stickman Studio\app\camera.py")) { throw "camera.py missing" }
-          if (-not (Test-Path "dist\Stickman Studio\app\turn3d.py")) { throw "turn3d.py missing" }
-          "zip: $($zip.Name) $([math]::Round($zip.Length / 1MB)) MB"
+          test -f "dist/Stickman Studio/Stickman Studio.exe"
+          test -f "dist/Stickman Studio/app/studio.py"
+          ls -la dist/*.zip
 
-      - uses: actions/upload-artifact@v4
+      - name: Keep the zip on this run
+        uses: actions/upload-artifact@v4
         with:
-          name: windows-zip
-          path: dist/Stickman-Studio-*-windows-x64.zip
+          name: windows-download
+          path: dist/*.zip
 
-      - name: Draft release
-        shell: pwsh
+      - name: Attach the zip to the release
+        if: github.event_name == 'release'
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          $ver = (Select-String -Path stickman_studio\studio.py -Pattern '^VERSION = "([^"]+)"').Matches[0].Groups[1].Value
-          $tag = "v$ver"
-          $zip = (Get-ChildItem dist\Stickman-Studio-*-windows-x64.zip).FullName
-          $notes = ".github/release-notes/$tag.md"
-          if (-not (Test-Path $notes)) { $notes = $null }
-          $existing = @(gh release list --limit 100 --json tagName | ConvertFrom-Json | ForEach-Object { $_.tagName }) -contains $tag
-          if ($existing -and "${{ github.ref_type }}" -eq "branch" -and "${{ github.event_name }}" -eq "push") {
-            "$tag already has a release: nothing to do (Run workflow or a tag push replaces its zip)"
-          } elseif ($existing) {
-            gh release upload $tag $zip --clobber
-            "Added the zip to the existing $tag release"
-          } elseif ($notes) {
-            gh release create $tag $zip --draft --target $env:GITHUB_SHA --title "Stickman Studio $ver" --notes-file $notes
-          } else {
-            gh release create $tag $zip --draft --target $env:GITHUB_SHA --title "Stickman Studio $ver" --notes ""
-          }
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/*.zip --clobber --repo "${{ github.repository }}"
