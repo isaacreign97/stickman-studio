@@ -110,7 +110,13 @@ ready-to-use `.zip`.
 | **1 Source** | Open a video, GIF or pictures. Step through it frame by frame, mark the move (I / O) and save its frames. |
 | **2 Trace** | Pick the key frames and click the 12 joints (head, neck, waist, hip, knees, feet, elbows, hands). Faded copies of the last frame, carry-forward, smoothing, motion trails, zoom, undo history and automatic backups help. Several fighters in one video can each get their own trace. |
 | **3 Review** | Watch the trace as a clean stickman at the real speed. Fix a slanted camera, zoom changes or floating feet, make it run in place, find key poses, compare versions and measure speeds and angles. |
+| **3 Review: Turn** | *(new in 3.4)* Traced a move facing the camera? Turn it round to see it side-on (or ¾, or from behind). Each joint gets a depth from plain geometry (a bone never changes length, so a short-looking bone points toward or away from the camera). If a limb goes the wrong way, **Flip depth** turns it round from that key on. Save Fixed Trace, then import it in Animate. |
 | **5 Animate** | Animate without a video: drag joints to pose (bones never stretch by accident), set keys and let the in-betweens be made; draw frame by frame with onion skin and layers; paint pictures; rig your own drawings to the skeleton; several characters, a shared timeline, branching stories and a library of reusable characters and props. |
+
+**Camera (Animate, new in 3.4):** a 2D camera that fakes 3D. Key its position, zoom and roll, and **orbit** it round
+the stickmen (side, ¾, front, back) or **tilt** it for low and high angles. Shots (Wide, Full, Medium, Close-up)
+frame the picked character in one click; **Cuts** jumps between shots instead of moving. Press **C** for the
+camera tool (drag to move it, right-drag to roll it) and **V** to look through it. Exports go through the camera.
 
 **Export:** GIF, MP4 video, PNG frames (transparent if you like), pose data (JSON / CSV) and **sprite sheets** with
 JSON metadata (frame positions, timing and pivots) for Unity and other engines.

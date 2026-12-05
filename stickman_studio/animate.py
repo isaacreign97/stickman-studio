@@ -293,12 +293,14 @@ class Project:
             raise AnimateError("That isn't an Animate project.")
         for c in doc["characters"]:
             c["keys"] = {int(f): k for f, k in c["keys"].items()}
+        if isinstance(doc.get("camera"), dict):   # v3.4: the camera's keys
+            doc["camera"]["keys"] = {int(f): k for f, k in (doc["camera"].get("keys") or {}).items()}
         return cls(folder, doc)
 
     def uses_v32(self):
         """True when the animation uses something new in v3.2 (it's then saved as format 2)."""
         d = self.doc
-        return bool(d.get("pictures") or d.get("story") or any(c["kind"] == "figure" or c.get("attach") or c.get("path")
+        return bool(d.get("pictures") or d.get("story") or d.get("camera") or any(c["kind"] == "figure" or c.get("attach") or c.get("path")
                                                                 for c in d["characters"])
                     or any(c.get("shapes") for L in d["layers"] for c in L["cels"]))
 
@@ -1292,10 +1294,18 @@ def look_for(c):
     return _LOOKS[key]
 
 
-def draw_stick(canvas, c, P):
-    """The game's stickman (as PLAY draws it) in the character's colour, drawn only around its own box."""
+def draw_stick(canvas, c, P, scale=1.0, foot=1.0, facing=1):
+    """The game's stickman (as PLAY draws it) in the character's colour, drawn only around its own box.
+    v3.4 (the camera): scale = line thickness and head size x this; foot = foot length x this (a foot pointing at
+    the camera looks short); facing = -1 when the camera has gone round behind it (it faces the other way)."""
     import trace_player as tp
     lk = look_for(c)
+    if scale != 1.0 or foot != 1.0 or facing != 1:
+        lk = copy.copy(lk)
+        for n in ("r", "torso_w", "leg_w", "arm_w", "foot_len"):
+            setattr(lk, n, getattr(lk, n) * scale)
+        lk.foot_len *= foot
+        lk.facing *= facing
     pad = lk.r + lk.foot_len + lk.leg_w + 4
     xs, ys = [v[0] for v in P.values()], [v[1] for v in P.values()]
     x0, y0 = int(min(xs) - pad), int(min(ys) - pad)
@@ -1499,10 +1509,14 @@ def draw_figure(canvas, proj, c, pose):
                 place_picture(canvas, im, paint.compose(bone_matrix(P, ab, s), pic["m"]))
 
 
-def render(proj, f, paper=True, onion=None, skip=(), replace=None):
+def render(proj, f, paper=True, onion=None, skip=(), replace=None, camera=False):
     """Frame f of the whole scene as an RGBA picture. onion = layer id whose neighbouring drawings are shown faded
     (red before, green after). skip = track ids left out (e.g. the one being edited). replace = {layer id: picture}
-    shown instead of that layer's drawing (the paint tools' live preview)."""
+    shown instead of that layer's drawing (the paint tools' live preview). camera=True: seen through the
+    animation's camera (v3.4), when it has one."""
+    import camera as cm
+    if camera and cm.used(proj):
+        return render_camera(proj, f, paper, onion, skip, replace or {}, cm.at(proj, f))
     replace = replace or {}
     W, H = proj.size
     img = Image.new("RGBA", (W, H), (243, 243, 243, 255) if paper else (0, 0, 0, 0))
@@ -1539,6 +1553,108 @@ def render(proj, f, paper=True, onion=None, skip=(), replace=None):
             draw_rig(img, proj, c, proj.world_pose(c, f))
         else:
             draw_stick(img, c, proj.points_at(c, f))
+    return img
+
+
+def turn3d_swap(n):
+    """front* <-> back* (a joint's name on the other side)."""
+    return "back" + n[5:] if n.startswith("front") else "front" + n[4:] if n.startswith("back") else n
+
+
+def render_camera(proj, f, paper, onion, skip, replace, cam):
+    """render() through the camera (v3.4). Stickmen are drawn straight into the picture (sharp at any zoom, turned
+    in fake 3D); flat things (drawings, pictures, figures, rigs) are drawn on the stage, moved to where the 3D
+    turn puts their root, then panned, zoomed and rolled as one picture."""
+    import camera as cm
+    W, H = proj.size
+    paper_rgb = (243, 243, 243, 255)
+    img = Image.new("RGBA", (W, H), paper_rgb if paper else (0, 0, 0, 0))
+    to3 = cm.space(proj, cam)
+    to2, zoom = cm.screen(proj, cam)
+    data = cm.affine(proj, cam)
+    flat3d = cm.flat(cam)
+    sticks = {}          # stickman id -> (its joints on the stage, through orbit and tilt)
+    pending = [None]
+
+    def flush():
+        if pending[0] is not None:
+            img.alpha_composite(pending[0].transform((W, H), Image.AFFINE, data, resample=Image.BILINEAR))
+            pending[0] = None
+
+    def flat_canvas():
+        if pending[0] is None:
+            pending[0] = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        return pending[0]
+
+    def moved(c, pose):
+        """A flat track's pose, its root moved where orbit and tilt put it (with whatever it's attached to)."""
+        if flat3d:
+            return pose
+        rx, ry = pose["root"]
+        at = c.get("attach")
+        if at and at.get("to") in sticks:
+            P0, P1 = sticks[at["to"]]
+            j = at["joint"] if at["joint"] in P0 else ROOT
+            dx, dy = P1[j][0] - P0[j][0], P1[j][1] - P0[j][1]
+        else:
+            x, y, _, _ = to3(rx, ry)
+            dx, dy = x - rx, y - ry
+        return dict(pose, root=[rx + dx, ry + dy])
+
+    if onion:   # the onion skin is the editor's: shown flat with the drawings
+        L = proj.layer(onion)
+        cur = proj.cel_at(L, f)
+        before, after = proj.doc["onion"]
+        for d, col in [(-k, (227, 34, 43)) for k in range(before, 0, -1)] + [(k, (47, 179, 90))
+                                                                             for k in range(1, after + 1)]:
+            c = proj.cel_at(L, f + d)
+            if c and c is not cur:
+                a = proj.image(f"cel:{c['img']}").getchannel("A").point(lambda v, k=abs(d): v * 0.3 / k)
+                g = Image.new("RGBA", (W, H), col + (0,))
+                g.putalpha(a)
+                flat_canvas().alpha_composite(g)
+    full = {}
+    for c in proj.doc["characters"]:   # every stickman first, so things attached to one can follow it
+        if c["kind"] == "stick":
+            P = proj.points_at(c, f)
+            full[c["id"]] = cm.stick(proj, cam, P)
+            Q, swapped = full[c["id"]][0], full[c["id"]][3]
+            sticks[c["id"]] = (P, {n: Q[turn3d_swap(n) if swapped else n] for n in P})
+    stack = list(proj.doc["stack"])
+    if not flat3d:   # turned round, the stickmen farther from the camera go behind the nearer ones
+        slots = [i for i, tid in enumerate(stack) if tid in full]
+        for i, tid in zip(slots, sorted((stack[i] for i in slots), key=lambda t: full[t][1]["hip"])):
+            stack[i] = tid
+    for tid in stack:
+        if tid in skip or not proj.shown(tid):
+            continue
+        try:
+            c = proj.char(tid)
+        except AnimateError:
+            L = proj.layer(tid)
+            cel = proj.cel_at(L, f)
+            if tid in replace or cel:
+                im = replace[tid] if tid in replace else proj.cel_picture(cel)
+                if L["opacity"] < 1:
+                    im = im.copy()
+                    im.putalpha(im.getchannel("A").point(lambda v: int(v * L["opacity"])))
+                flat_canvas().alpha_composite(im)
+            continue
+        if c["kind"] == "figure":
+            draw_figure(flat_canvas(), proj, c, moved(c, proj.world_pose(c, f)))
+        elif c["kind"] == "rig" and c.get("rig"):
+            draw_rig(flat_canvas(), proj, c, moved(c, proj.world_pose(c, f)))
+        else:
+            flush()
+            Q, _, k, _, cos_turn = full[c["id"]]
+            S = {n: to2(*p) for n, p in Q.items()}
+            draw_stick(img, c, S, scale=k * zoom, foot=max(0.25, abs(cos_turn)),
+                       facing=-1 if cos_turn < -1e-6 else 1)
+    flush()
+    if paper:   # what the camera sees beyond the stage edge is paper too
+        bg = Image.new("RGBA", (W, H), paper_rgb)
+        bg.alpha_composite(img)
+        img = bg
     return img
 
 
@@ -1608,9 +1724,9 @@ def import_trace(proj, move, char_ids=None, fixed=False, exact=False):
 
 
 # ---------------------------------------------------------------- export
-def export(proj, out_dir, kinds=("png", "gif"), transparent=False):
+def export(proj, out_dir, kinds=("png", "gif"), transparent=False, camera=True):
     """PNG frames, a looping GIF and / or an MP4 video into a NEW dated folder. -> that folder.
-    The video always has the paper background (MP4 can't be see-through)."""
+    The video always has the paper background (MP4 can't be see-through). camera: through the camera (v3.4)."""
     name = proj.doc["name"]
     d = os.path.join(out_dir, f"{name} animate {time.strftime('%Y-%m-%d %H%M%S')}")
     k = 2
@@ -1618,7 +1734,7 @@ def export(proj, out_dir, kinds=("png", "gif"), transparent=False):
         d = f"{d} ({k})"
         k += 1
     os.makedirs(d)
-    frames = [render(proj, f, paper=not transparent) for f in range(proj.doc["length"])]
+    frames = [render(proj, f, paper=not transparent, camera=camera) for f in range(proj.doc["length"])]
     slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "animation"
     if "png" in kinds:
         for i, im in enumerate(frames, 1):
@@ -1627,7 +1743,7 @@ def export(proj, out_dir, kinds=("png", "gif"), transparent=False):
         import gifwrite
         gifwrite.write_gif(os.path.join(d, f"{slug}.gif"), frames, proj.doc["fps"], transparent=transparent)
     if "mp4" in kinds:
-        video = frames if not transparent else [render(proj, f) for f in range(proj.doc["length"])]
+        video = frames if not transparent else [render(proj, f, camera=camera) for f in range(proj.doc["length"])]
         write_mp4(os.path.join(d, f"{slug}.mp4"), video, proj.doc["fps"])
     return d
 

@@ -10,6 +10,7 @@ from tkinter import colorchooser, filedialog, messagebox
 from PIL import Image, ImageTk
 
 import animate as A
+import camera as cm
 import creative_dialogs as cd
 import hud
 import library
@@ -23,6 +24,21 @@ HEAD_W = 190      # timeline: the track names
 ROW = 22
 RULER = 20
 TOOLS = [("pose", "Pose  Q"), ("build", "Build  J"), ("path", "Path  H"), ("rig", "Rig  R")]
+CAM_ROW = "__camera__"   # v3.4: the camera's row on the timeline
+# v3.4 camera shots: (name, tip, changes). "frame" = fit the picked character: its head and shoulders, waist up or
+# all of it with room around
+SHOTS = [("Wide", "The whole stage", {"zoom": 1.0, "frame": None}),
+         ("Full Shot", "The picked character, head to toe", {"frame": "full"}),
+         ("Medium", "The picked character from the waist up", {"frame": "medium"}),
+         ("Close-up", "The picked character's head and shoulders", {"frame": "close"})]
+ANGLES = [("Side", "From the side, as you posed it", {"orbit": 0.0}),
+          ("¾ View", "Walk the camera 45° round", {"orbit": 45.0}),
+          ("Front", "In front (a figure facing right faces the camera)", {"orbit": 90.0}),
+          ("Back", "From behind", {"orbit": 180.0}),
+          ("Low", "From below, looking up: big and strong", {"tilt": -30.0}),
+          ("High", "From above, looking down: small and alone", {"tilt": 35.0}),
+          ("Dutch", "Tip the picture: tense, uneasy", {"roll": 15.0}),
+          ("Reset", "Side-on, level, no roll", {"orbit": 0.0, "tilt": 0.0, "roll": 0.0})]
 DRAW = ("pen", "brush", "eraser")                       # the original drawing tools
 PAINT = tuple(k for k, _, _ in pt.TOOLS if k not in DRAW)   # v3.2: handled by paint_tools
 SCENE_COLOURS = ["#e3a23a", "#1e6eff", "#2fb35a", "#d0407c", "#16a5a5", "#9b59d0"]
@@ -60,6 +76,12 @@ class AnimateTab:
         self.v_rigmode = tk.StringVar(value="rigid")
         self.v_bone = tk.StringVar(value="frontHand")
         self.v_extra = {g: tk.BooleanVar(value=False) for g in A.EXTRA_GROUPS}   # v3.0 optional joints
+        self.v_camview = tk.BooleanVar(value=False)   # v3.4: the stage seen through the camera
+        self.v_camon = tk.BooleanVar(value=True)
+        self.v_camcut = tk.BooleanVar(value=False)
+        self.cam_scales = {}
+        self.cam_building = False
+        self.cam_gesture = None
         self.v_fps = tk.StringVar(value="12")
         self.v_len = tk.StringVar(value="24")
         self.frame_ui = tk.Frame(parent, bg=hud.BG)
@@ -76,6 +98,7 @@ class AnimateTab:
                         ("<bracketright>", lambda: self.size.set(min(80, self.size.get() + 1))),
                         ("<Delete>", self.on_delete), ("<j>", lambda: self.set_tool("build")),
                         ("<h>", lambda: self.set_tool("path")), ("<l>", lambda: self.set_tool("line")),
+                        ("<c>", lambda: self.set_tool("camera")), ("<v>", self.toggle_camview),
                         ("<f>", lambda: self.set_tool("fill")), ("<g>", lambda: self.set_tool("gradient")),
                         ("<i>", lambda: self.set_tool("pick")), ("<s>", lambda: self.set_tool("select")),
                         ("<d>", lambda: self.set_tool("shapes")), ("<Escape>", self.on_escape),
@@ -228,6 +251,8 @@ class AnimateTab:
         ribbon.tooltip(om, "smooth: never overshoots · linear · hold: no in-betweens")
         g = tlt.group("Story")
         g.button("Story…", self.story_dialog, "Scenes, endings and choices (branching stories)")
+
+        self.build_camera_tab(rb)
 
         view = rb.tab("View")
         g = view.group("Show")
@@ -848,11 +873,13 @@ class AnimateTab:
         rig = self.tool == "rig" and self.active_char() and self.active_char().get("rig")
         live = self.pt.live() if self.tool in PAINT else None
         rep = {self.active: paint.flatten(*live)} if live and self.active_layer() else None
+        through = self.through_camera()
         key = (self.frame, round(z, 4), self.proj.version, self.v_onion.get(), self.active, bool(rig),
-               self.pt.version if rep else None)
+               self.pt.version if rep else None, through)
         if key not in self.cache:
             onion = self.active if (self.v_onion.get() and self.active_layer() and not self.playing) else None
-            img = A.render(self.proj, self.frame, onion=onion, skip={self.active} if rig else (), replace=rep)
+            img = A.render(self.proj, self.frame, onion=onion, skip={self.active} if rig else (), replace=rep,
+                           camera=through)
             W, H = self.proj.size
             if rig:
                 ac = self.active_char()
@@ -871,8 +898,18 @@ class AnimateTab:
             self.cache[key] = ImageTk.PhotoImage(img)
         c.create_image(ox, oy, image=self.cache[key], anchor="nw")
         self.frame_lbl.configure(text=f"Frame {self.frame + 1} / {self.length()}")
+        if through:
+            c.create_text(ox + 8, oy + 8, anchor="nw", fill=hud.AMBER, font=hud.TINY,
+                          text="🎥 Through the camera (V)" + ("" if self.playing else
+                                                             f" · {cm.describe(cm.at(self.proj, self.frame))}"))
         if self.playing:
             return
+        self.sync_camera_ui()
+        if through:   # posing needs the plain stage: the handles would be in the wrong places
+            self.update_info()
+            return
+        if cm.used(self.proj) or self.tool == "camera":
+            self.draw_camera_frame()
         if rig:
             self.draw_rig_handles()
         elif self.tool in ("pose", "build", "path"):
@@ -991,6 +1028,16 @@ class AnimateTab:
         ctrl = bool(e.state & 0x0004)
         if self.attach_mode:
             return self.finish_attach(e)
+        if self.tool == "camera":   # v3.4: drag moves the camera, right-drag rolls it
+            cam = cm.at(self.proj, self.frame)
+            self.proj.snapshot("camera")
+            self.drag = {"kind": "camera", "start": (sx, sy), "cam": cam, "right": right, "plain": not
+                         self.through_camera()}
+            return
+        if self.through_camera():
+            self.msg("You're looking through the camera. Press V (or untick Look Through Camera) to pose, "
+                     "or use the Camera tool (C) to move it.")
+            return
         if self.tool in PAINT:   # v3.2: the paint tools
             if right and self.tool != "pick":
                 return
@@ -1049,6 +1096,8 @@ class AnimateTab:
         if not d:
             return
         sx, sy = self.to_stage(e.x, e.y)
+        if d["kind"] == "camera":
+            return self.camera_motion(d, sx, sy)
         if d["kind"] in ("build", "grow", "pathpt", "pathdraw"):
             return self.creative_motion(e, d, sx, sy)
         if d["kind"] == "draw":
@@ -1083,6 +1132,9 @@ class AnimateTab:
             return self.pt.release(e)
         d, self.drag = self.drag, None
         if not d:
+            return
+        if d["kind"] == "camera":
+            self.draw_timeline()
             return
         if d["kind"] in ("build", "grow", "pathpt", "pathdraw"):
             self.creative_release(d)
@@ -1225,6 +1277,9 @@ class AnimateTab:
             self.msg("Build: drag a figure's joint to reshape it; Ctrl+drag from a joint grows a new bone.")
         elif tool == "path":
             self.msg("Path: drag on the stage to draw the path the picked track travels along.")
+        elif tool == "camera":
+            self.msg("Camera: drag to move it, right-drag to roll it. The Camera tab has zoom, orbit, tilt and "
+                     "shots. Every change keys the camera on this frame. V looks through it.")
         self.tool = tool
         for k, b in self.tool_btns.items():
             b.set_kind("red" if k == tool else "normal")
@@ -1264,6 +1319,11 @@ class AnimateTab:
         out = []
         if not p:
             return out
+        cam = cm.get(p)
+        if (cam and cam.get("keys")) or self.tool == "camera":   # v3.4: the camera's row, on top
+            out.append(("camera", {"id": CAM_ROW, "name": "Camera", "visible": bool((cam or {}).get("on", True)),
+                                   "locked": False, "kind": "camera", "colour": "#e3a23a",
+                                   "keys": dict((cam or {}).get("keys") or {})}, 0))
         owned = {}
         for L in p.doc["layers"]:
             if L["owner"]:
@@ -1317,19 +1377,21 @@ class AnimateTab:
             t.create_text(8, y + ROW / 2, text=eye, fill=hud.TEXT, font=hud.SMALL, anchor="w", tags=("eye", tr["id"]))
             t.create_text(26, y + ROW / 2, text=lock, fill=hud.AMBER if tr["locked"] else hud.FAINT, font=hud.SMALL,
                           anchor="w", tags=("lock", tr["id"]))
-            name = tr["name"] if kind == "layer" else f"{'✦' if tr['kind'] == 'figure' else '■'} {tr['name']}"
+            name = (tr["name"] if kind == "layer" else "🎥 Camera" if kind == "camera" else
+                    f"{'✦' if tr['kind'] == 'figure' else '■'} {tr['name']}")
             sel = kind == "char" and tr["id"] in self.selected
             t.create_text(46 + indent * 14, y + ROW / 2, text=name[:22], anchor="w", font=hud.SMALL,
                           fill=(tr["colour"] if kind == "char" and tr["colour"].lower() not in ("#111111", "#000000")
                                 else hud.TEXT) if not sel else hud.AMBER)
-            if kind == "char":
+            if kind in ("char", "camera"):
                 ks = sorted(tr["keys"])
                 if len(ks) > 1:
                     t.create_line(HEAD_W + ks[0] * cw + cw / 2, y + ROW / 2, HEAD_W + ks[-1] * cw + cw / 2,
                                   y + ROW / 2, fill=hud.FAINT)
                 for f in ks:
                     cx, cy, r = HEAD_W + f * cw + cw / 2, y + ROW / 2, min(6, cw / 2)
-                    t.create_polygon(cx, cy - r, cx + r, cy, cx, cy + r, cx - r, cy, fill=hud.AMBER, outline="")
+                    t.create_polygon(cx, cy - r, cx + r, cy, cx, cy + r, cx - r, cy,
+                                     fill="#e3a23a" if kind == "char" else "#22a0e3", outline="")
             else:
                 for c in tr["cels"]:
                     x0 = HEAD_W + c["start"] * cw
@@ -1354,6 +1416,16 @@ class AnimateTab:
             return
         self.settle()
         row, f = self.tl_at(e)
+        if row and row[0] == "camera":   # v3.4: the camera's row: the eye turns it on / off, a click picks the tool
+            if e.x < 22:
+                return self.camera_on_off(not row[1]["visible"])
+            if e.x < 42:
+                return
+            if self.tool != "camera":
+                self.set_tool("camera")
+            if f is not None:
+                self.go(max(0, min(self.length() - 1, f)))
+            return
         if row and e.x < HEAD_W:
             kind, tr, _ = row
             if e.x < 22:
@@ -1383,6 +1455,8 @@ class AnimateTab:
 
     def tl_double(self, e):
         row, _ = self.tl_at(e)
+        if row and row[0] == "camera":
+            return
         if row and 42 <= e.x < HEAD_W:
             self.active = row[1]["id"]
             self.rename()
@@ -1449,8 +1523,10 @@ class AnimateTab:
             return
         d = self.dialog("Export the animation")
         flags = {k: tk.BooleanVar(value=v) for k, v in (("png", True), ("gif", True), ("mp4", True),
-                                                         ("transparent", False), ("trace", False))}
+                                                         ("transparent", False), ("trace", False),
+                                                         ("camera", cm.used(self.proj)))}
         for k, text in (("png", "PNG frames"), ("gif", "Looping GIF"), ("mp4", "MP4 video"),
+                        ("camera", "Through the camera (its moves, zooms and angles)"),
                         ("transparent", "See-through background (PNG and GIF; a video keeps the paper)"),
                         ("trace", "As a new move in Images (for Trace, Review and Game Settings)")):
             tk.Checkbutton(d, text=text, variable=flags[k], bg=hud.PANEL, fg=hud.TEXT, selectcolor=hud.FIELD,
@@ -1472,7 +1548,7 @@ class AnimateTab:
                 kinds = [k for k in ("png", "gif", "mp4") if flags[k].get()]
                 if kinds:
                     out.append(A.export(self.proj, os.path.join(os.path.dirname(self.images), "Exports"), kinds,
-                                        flags["transparent"].get()))
+                                        flags["transparent"].get(), camera=flags["camera"].get()))
                 if flags["trace"].get():
                     ids = [c["id"] for c in self.proj.doc["characters"] if c["id"] in cvars and cvars[c["id"]].get()]
                     out.append(A.export_trace(self.proj, self.images, ids))
@@ -1492,6 +1568,249 @@ class AnimateTab:
         if self.proj:
             self.save()
         return SpriteSheetDialog(self.root, self.images, "animate", self.proj.folder if self.proj else None)
+
+    # ================================================================ v3.4: the camera
+    def build_camera_tab(self, rb):
+        import ribbon
+        tab = rb.tab("Camera")
+        g = tab.group("Camera")
+        self.tool_btns["camera"] = g.button("Camera Tool", lambda: self.set_tool("camera"),
+                                            "Drag on the stage moves the camera; right-drag rolls it (C)")
+        g.check("Look Through Camera", self.v_camview, self.camview_changed,
+                "See the stage as the camera sees it (V). Untick to pose")
+        g.row()
+        g.check("Use Camera", self.v_camon, lambda: self.camera_on_off(self.v_camon.get()),
+                "Off: play and export the plain stage (the camera's keys are kept)")
+        g.check("Cuts", self.v_camcut, self.camcut_changed,
+                "Jump from shot to shot at each camera key instead of moving smoothly between them")
+        g = tab.group("Angle")
+        for i, (key, text, lo, hi, res, tip) in enumerate((
+                ("zoom", "Zoom %", 25, 600, 5, "100 = the whole stage; 200 = twice as close"),
+                ("orbit", "Orbit °", -180, 180, 5, "Walk the camera round: 0 side-on, 90 in front, 180 behind"),
+                ("tilt", "Tilt °", -70, 70, 1, "Look down from above (+) or up from below (-)"),
+                ("roll", "Roll °", -90, 90, 1, "Tip the picture (a dutch angle)"))):
+            if i == 2:
+                g.row()
+            g.label(text)
+            sc = tk.Scale(g.cur(), from_=lo, to=hi, orient="horizontal", resolution=res, length=110,
+                          showvalue=True, command=lambda v, k=key: self.cam_slider(k, float(v)))
+            hud.style_scale(sc, bg=hud.PANEL)
+            g.place(sc, padx=(0, 8))
+            ribbon.tooltip(sc, tip)
+            self.cam_scales[key] = sc
+        for caption, items in (("Shots", SHOTS), ("Angles", ANGLES)):
+            g = tab.group(caption)
+            for i, (name, tip, ch) in enumerate(items):
+                if i == len(items) // 2:
+                    g.row()
+                g.button(name, lambda ch=ch, name=name: self.camera_shot(ch, name), tip)
+        g = tab.group("Camera keys")
+        g.button("Key Camera", self.camera_key, "Key the camera as it is on this frame", kind="red")
+        g.row()
+        g.button("Delete Key", self.camera_delete_key, "Remove the camera key on this frame")
+        g.button("Clear All", self.camera_clear, "Remove every camera key (back to the plain stage)")
+
+    def through_camera(self):
+        return bool(self.proj and self.v_camview.get() and cm.used(self.proj))
+
+    def toggle_camview(self):
+        self.v_camview.set(not self.v_camview.get())
+        self.camview_changed()
+
+    def camview_changed(self):
+        if self.v_camview.get() and self.proj and not cm.used(self.proj):
+            self.msg("The camera has no keys yet: pick a shot or move it with the Camera tool (C) first.")
+        self.cache.clear()
+        self.redraw()
+
+    def camera_on_off(self, on):
+        if not self.need():
+            return
+        cam = cm.get(self.proj)
+        if cam is None and on:
+            self.v_camon.set(True)
+            return
+        self.proj.snapshot("camera on" if on else "camera off")
+        cm.ensure(self.proj)["on"] = bool(on)
+        self.v_camon.set(bool(on))
+        self.changed()
+        self.msg("Camera on." if on else "Camera off: the plain stage plays and exports (its keys are kept).")
+
+    def camcut_changed(self):
+        if not self.need():
+            return
+        self.proj.snapshot("camera cuts")
+        cm.ensure(self.proj)["interp"] = "hold" if self.v_camcut.get() else "smooth"
+        self.changed()
+
+    def sync_camera_ui(self):
+        """The sliders show the camera on this frame."""
+        if not self.proj or not self.cam_scales:
+            return
+        cam = cm.at(self.proj, self.frame)
+        info = cm.get(self.proj) or {}
+        self.cam_building = True
+        try:
+            for k, sc in self.cam_scales.items():
+                v = cam[k] * 100 if k == "zoom" else ((cam[k] + 180) % 360 - 180 if k == "orbit" else cam[k])
+                if abs(float(sc.get()) - v) > 1e-6:
+                    sc.set(v)
+            self.v_camon.set(bool(info.get("on", True)))
+            self.v_camcut.set(info.get("interp") == "hold")
+        finally:
+            self.cam_building = False
+
+    def cam_change(self, label, change):
+        """Change the camera on this frame and key it there (one undo step per drag of a slider)."""
+        if not self.need():
+            return
+        if self.cam_gesture is None:
+            self.proj.snapshot(label)
+        else:
+            self.root.after_cancel(self.cam_gesture)
+        self.cam_gesture = self.root.after(700, self.cam_gesture_end)
+        cam = cm.at(self.proj, self.frame)
+        cam.update(change)
+        cm.set_key(self.proj, self.frame, cam)
+        cm.ensure(self.proj)["on"] = True
+        self.proj.touch()
+        self.cache.clear()
+        self.redraw()
+        self.draw_timeline()
+
+    def cam_gesture_end(self):
+        self.cam_gesture = None
+
+    def cam_slider(self, k, v):
+        if self.cam_building or not self.proj:
+            return
+        cur = cm.at(self.proj, self.frame)[k]   # Tk can call this late for a value set here: only real moves count
+        cur = cur * 100 if k == "zoom" else ((cur + 180) % 360 - 180 if k == "orbit" else cur)
+        if abs(cur - v) < (2.5 if k == "zoom" else 0.5):
+            return
+        self.cam_change("camera " + k, {k: v / 100 if k == "zoom" else v})
+
+    def camera_motion(self, d, sx, sy):
+        cam = dict(d["cam"])
+        x0, y0 = d["start"]
+        if d["right"]:   # roll: the angle swept round the camera's middle
+            a0 = math.atan2(y0 - cam["y"], x0 - cam["x"])
+            a1 = math.atan2(sy - cam["y"], sx - cam["x"])
+            cam["roll"] = d["cam"]["roll"] + math.degrees(a1 - a0)
+        elif d["plain"]:   # the frame follows the mouse
+            cam["x"], cam["y"] = d["cam"]["x"] + sx - x0, d["cam"]["y"] + sy - y0
+        else:   # through the camera: drag the picture (the camera moves the other way)
+            z, r = max(1e-3, cam["zoom"]), math.radians(cam["roll"])
+            dx, dy = (sx - x0) / z, (sy - y0) / z
+            cam["x"] = d["cam"]["x"] - (dx * math.cos(r) - dy * math.sin(r))
+            cam["y"] = d["cam"]["y"] - (dx * math.sin(r) + dy * math.cos(r))
+        cm.set_key(self.proj, self.frame, cam)
+        cm.ensure(self.proj)["on"] = True
+        self.proj.touch()
+        self.cache.clear()
+        self.redraw()
+
+    def camera_shot(self, change, name):
+        if not self.need():
+            return
+        change = dict(change)
+        how = change.pop("frame", "none")
+        if how == "none":
+            pass
+        elif how is None:   # the whole stage
+            W, H = self.proj.size
+            change.update(x=W / 2, y=H / 2, zoom=1.0)
+        else:
+            c = self.active_char() or next((c for c in self.proj.doc["characters"] if self.proj.shown(c["id"])), None)
+            if not c:
+                self.msg("Add a character first: that shot frames the picked character.")
+                return
+            P0 = self.proj.points_at(c, self.frame)
+            W, H = self.proj.size
+            cam = dict(cm.at(self.proj, self.frame), **change)
+
+            def aim(cx, cy):
+                """-> (where the shot's middle lands minus the camera's middle, the shot's height), with the
+                camera's middle at (cx, cy): orbit and tilt turn round it, so the two move together."""
+                to = cm.space(self.proj, dict(cam, x=cx, y=cy))
+                P = {n: to(x, y)[:2] for n, (x, y) in P0.items()}
+                xs, ys = [p[0] for p in P.values()], [p[1] for p in P.values()]
+                top, bottom = min(ys), max(ys)
+                tall = max(20.0, bottom - top)
+                if how == "close":
+                    y0, y1, x = top - 0.12 * tall, top + 0.42 * tall, P.get("head", (sum(xs) / len(xs), 0))[0]
+                elif how == "medium":
+                    y0, y1 = top - 0.12 * tall, P.get("hip", (0, bottom))[1] + 0.12 * tall
+                    x = (min(xs) + max(xs)) / 2
+                else:
+                    y0, y1, x = top - 0.15 * tall, bottom + 0.15 * tall, (min(xs) + max(xs)) / 2
+                return x - cx, (y0 + y1) / 2 - cy, y1 - y0
+
+            cx, cy = cam["x"], cam["y"]
+            for _ in range(6):   # Newton's method: the camera's middle where the shot's middle lands on it
+                ex, ey, span = aim(cx, cy)
+                if abs(ex) + abs(ey) < 0.05:
+                    break
+                ax, ay, _ = aim(cx + 1, cy)
+                bx, by, _ = aim(cx, cy + 1)
+                j11, j21, j12, j22 = ax - ex, ay - ey, bx - ex, by - ey
+                det = j11 * j22 - j12 * j21
+                if abs(det) < 1e-9:
+                    cx, cy = cx + ex, cy + ey
+                    continue
+                cx -= (j22 * ex - j12 * ey) / det
+                cy -= (-j21 * ex + j11 * ey) / det
+            y0, y1 = 0.0, aim(cx, cy)[2]
+            cam.update(x=cx, y=cy)
+            change.update(x=cam["x"], y=cam["y"], zoom=max(0.25, min(6.0, H / (y1 - y0))))
+        self.cam_gesture = None
+        self.cam_change("camera shot", change)
+        self.cam_gesture_end()
+        self.msg(f"{name}: camera keyed on frame {self.frame + 1} ({cm.describe(cm.at(self.proj, self.frame))}). "
+                 "Press V to look through it.")
+
+    def camera_key(self):
+        if not self.need():
+            return
+        self.proj.snapshot("camera key")
+        cm.set_key(self.proj, self.frame, cm.at(self.proj, self.frame))
+        cm.ensure(self.proj)["on"] = True
+        self.changed()
+        self.msg(f"Camera keyed on frame {self.frame + 1}.")
+
+    def camera_delete_key(self):
+        cam = cm.get(self.proj) if self.proj else None
+        if not cam or self.frame not in cam["keys"]:
+            self.msg("No camera key on this frame.")
+            return
+        self.proj.snapshot("delete camera key")
+        del cam["keys"][self.frame]
+        self.changed()
+
+    def camera_clear(self):
+        cam = cm.get(self.proj) if self.proj else None
+        if not cam or not cam["keys"]:
+            self.msg("The camera has no keys.")
+            return
+        if not messagebox.askyesno("Camera", f"Remove all {len(cam['keys'])} camera keys?", parent=self.root):
+            return
+        self.proj.snapshot("clear the camera")
+        cam["keys"] = {}
+        self.changed()
+
+    def draw_camera_frame(self):
+        """The camera's picture as a frame on the plain stage (orange; dashed when it's off)."""
+        cam = cm.at(self.proj, self.frame)
+        pts = [self.to_screen(*p) for p in cm.frame_corners(self.proj, cam)]
+        on = cm.used(self.proj)
+        flat = [v for p in pts + pts[:1] for v in p]
+        self.stage.create_line(*flat, fill="#e3a23a", width=2, dash=() if on else (4, 3))
+        x, y = pts[0]
+        self.stage.create_text(x + 4, y + 4, anchor="nw", fill="#e3a23a", font=hud.TINY,
+                               text="🎥 " + cm.describe(cam) + ("" if on else "  (no keys yet)"))
+        cx, cy = self.to_screen(cam["x"], cam["y"])
+        self.stage.create_line(cx - 8, cy, cx + 8, cy, fill="#e3a23a")
+        self.stage.create_line(cx, cy - 8, cx, cy + 8, fill="#e3a23a")
 
     # ================================================================ v3.2: creative tools
     @property

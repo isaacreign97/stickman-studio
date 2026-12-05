@@ -1,0 +1,67 @@
+# Builds the Windows download on a Windows machine and puts it on a DRAFT release, for a tag like v3.4.
+# The release notes are read from .github/release-notes/<tag>.md. Check the draft, then publish it.
+name: Windows release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: python -m pip install -r requirements.txt pyinstaller
+
+      - name: Check the app runs (Animate, the camera and the fake-3D turn, without the window)
+        shell: python
+        run: |
+          import os, sys, tempfile
+          sys.path.insert(0, "stickman_studio")
+          import studio, trace_player, animate as A, camera as cm, turn3d
+          d = tempfile.mkdtemp()
+          p = A.Project.create(os.path.join(d, "Images"), "check", length=6)
+          p.add_character("Hero")
+          cm.set_key(p, 0, cm.default(p))
+          cm.set_key(p, 5, dict(cm.default(p), orbit=90, zoom=2))
+          out = A.export(p, os.path.join(d, "Exports"), ("png", "gif", "mp4"))
+          print("exported", sorted(os.listdir(out)))
+          assert len(os.listdir(out)) == 8, os.listdir(out)
+
+      - name: Build
+        run: python build_exe.py
+
+      - name: Check the build
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem dist\Stickman-Studio-*-windows-x64.zip
+          if (-not (Test-Path "dist\Stickman Studio\Stickman Studio.exe")) { throw "no exe" }
+          if (-not (Test-Path "dist\Stickman Studio\app\camera.py")) { throw "camera.py missing" }
+          if (-not (Test-Path "dist\Stickman Studio\app\turn3d.py")) { throw "turn3d.py missing" }
+          "zip: $($zip.Name) $([math]::Round($zip.Length / 1MB)) MB"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-zip
+          path: dist/Stickman-Studio-*-windows-x64.zip
+
+      - name: Draft release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ver = $tag.TrimStart("v")
+          $zip = (Get-ChildItem dist\Stickman-Studio-*-windows-x64.zip).FullName
+          gh release create $tag $zip --draft --title "Stickman Studio $ver" --notes-file ".github/release-notes/$tag.md"
