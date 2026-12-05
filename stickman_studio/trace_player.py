@@ -311,7 +311,8 @@ def draw_stickman(P, look, to_screen, back_draw, front_draw, k):
 
 # ---------------------------------------------------------------- fixing a trace (angle, size, travel)
 FIX_DEFAULT = {"angle": False, "turn": 0.0, "tilt": 0.0, "zoom": False, "resize": False, "height": 200.0,
-               "inplace": False, "ground": True}
+               "inplace": False, "ground": True, "view": 0.0, "traced": "front", "flips": {}}
+VIEWS = (("0°", 0), ("¾", 45), ("Side", 90), ("Back", 180))   # v3.4: fake-3D turn presets (degrees)
 BONE_TYPES = {
     "thigh": [("hip", "backKnee"), ("hip", "frontKnee")], "shin": [("backKnee", "backFoot"), ("frontKnee", "frontFoot")],
     "upper arm": [("neck", "frontElbow"), ("neck", "backElbow")],
@@ -377,12 +378,26 @@ def even_zoom(keys):
     return out
 
 
+def turn3d_texts():
+    import turn3d
+    return dict(turn3d.TRACED_TEXT)
+
+
+def turning(fix):
+    """True when the fix turns the figure round (v3.4 fake 3D)."""
+    return abs(float(fix.get("view") or 0.0)) % 360 > 0.01
+
+
 def apply_fix(keys, fix):
-    """-> (fixed keys, info). Order: camera angle, even out zoom, resize, in place."""
+    """-> (fixed keys, info). Order: turn the figure (fake 3D), camera angle, even out zoom, resize, in place."""
     info = {}
     if not keys:
         return keys, info
     out = [(f, dict(P)) for f, P in keys]
+    if turning(fix):   # v3.4: seen from another side (turn3d gives every joint a depth, then turns the body)
+        import turn3d
+        out, t3 = turn3d.spin(out, float(fix["view"]), fix.get("traced", "front"), fix.get("flips"))
+        info["swapped"] = t3["swapped"]
     info["spread_before"] = length_spread(even_zoom(out) if fix.get("zoom") else out)
     if fix.get("angle") and (fix.get("turn") or fix.get("tilt")):
         out = unturn(out, fix.get("turn", 0.0), fix.get("tilt", 0.0))
@@ -491,6 +506,9 @@ def auto_angle(keys, zoom=False):
 
 def fix_summary(fix, info, fps=None):
     parts = []
+    if turning(fix):
+        import turn3d
+        parts.append(f"turned {float(fix['view']):g}° (traced {turn3d.TRACED_TEXT.get(fix.get('traced'), '')})")
     if fix.get("angle") and (fix.get("turn") or fix.get("tilt")):
         parts.append(f"camera turned {fix['turn']:g}°" + (f", tilted {fix['tilt']:g}°" if fix.get("tilt") else ""))
     if fix.get("zoom"):
@@ -674,6 +692,34 @@ class Player:
             fill="x", padx=12, pady=(12, 2))
         fx = tk.Frame(side, bg=P)
         fx.pack(fill="x", padx=12)
+        # v3.4: fake 3D. Traced facing the camera? Turn it round to see it side-on (or any angle between).
+        tr3 = tk.Frame(fx, bg=P)
+        tr3.pack(fill="x")
+        hud.label(tr3, "Turn", bg=P, fg=hud.DIM, font=hud.TINY, width=5, anchor="w").pack(side="left")
+        self.view_val = hud.label(tr3, "0°", bg=P, font=(hud.MONO, 9), width=5, anchor="e")
+        self.view_val.pack(side="right")
+        self.view_scale = hud.style_scale(tk.Scale(
+            tr3, from_=-180, to=180, orient="horizontal", resolution=5, takefocus=0,
+            command=lambda v: (self.view_val.configure(text=f"{float(v):g}°"), self.fix_changed())), bg=P)
+        self.view_scale.pack(side="left", fill="x", expand=True, pady=2)
+        tr4 = tk.Frame(fx, bg=P)
+        tr4.pack(fill="x")
+        self.v_traced = tk.StringVar(value=turn3d_texts().get(self.fix.get("traced", "front"), "facing the camera"))
+        cb = ttk.Combobox(tr4, textvariable=self.v_traced, values=list(turn3d_texts().values()), state="readonly",
+                          width=15)
+        cb.pack(side="left")
+        cb.bind("<<ComboboxSelected>>", lambda e: (self.fix_changed(), self.win.focus_set()))
+        for text, deg in VIEWS:
+            hud.Button(tr4, text, lambda d=deg: self.view_scale.set(d), padx=3, pady=0, font=hud.TINY).pack(
+                side="left", padx=(2, 0))
+        tr5 = tk.Frame(fx, bg=P)
+        tr5.pack(fill="x", pady=(2, 4))
+        hud.label(tr5, "Wrong way?", bg=P, fg=hud.DIM, font=hud.TINY).pack(side="left")
+        self.v_flipj = tk.StringVar(value="frontHand")
+        self.flip_box = ttk.Combobox(tr5, textvariable=self.v_flipj, state="readonly", width=12,
+                                     values=[j for j in trace_io.ALL if j != "hip"])
+        self.flip_box.pack(side="left", padx=4)
+        hud.Button(tr5, "Flip depth", self.flip_depth, padx=6, pady=0, font=hud.TINY).pack(side="left")
         self.v_angle = tk.BooleanVar(value=self.fix["angle"])
         ar = tk.Frame(fx, bg=P)
         ar.pack(fill="x")
@@ -722,6 +768,7 @@ class Player:
         self.fix_lbl.pack(fill="x", padx=12)
         self.turn_scale.set(self.fix["turn"])
         self.tilt_scale.set(self.fix["tilt"])
+        self.view_scale.set(self.fix.get("view", 0.0))
 
         # ---- bottom: timeline, transport, info
         self.line = tk.Canvas(bottom, height=54, bg=hud.BG, highlightthickness=0, cursor="hand2")
@@ -837,7 +884,7 @@ class Player:
             notes.append(f"Frame rate {self.fps:g} fps is a guess: pick the real one below.")
         if getattr(self, "others", None) and self.combined() and self.v_fixedpos.get():
             moved = [o["name"] for o in self.others if o["fix_changes"]] + (
-                ["this character"] if self.fixing() and (self.fix.get("resize") or self.fix.get("inplace")
+                ["this character"] if self.fixing() and (self.fix.get("resize") or self.fix.get("inplace") or turning(self.fix)
                                                          or self.fix.get("zoom") or self.fix.get("angle")) else [])
             if moved:
                 notes.append("Fixed positions: " + ", ".join(moved) + " " + ("is" if len(moved) == 1 else "are")
@@ -907,7 +954,7 @@ class Player:
 
     def fixing(self):
         f = self.fix
-        return bool((f["angle"] and (f["turn"] or f["tilt"])) or f["zoom"] or f["resize"] or f["inplace"]
+        return bool((f["angle"] and (f["turn"] or f["tilt"])) or f["zoom"] or f["resize"] or f["inplace"] or turning(f)
                     or (f.get("ground", True) and self.fix_info.get("ground_moved", 0) >= 0.5))
 
     def slider_moved(self):
@@ -924,9 +971,11 @@ class Player:
                 raise ValueError
         except ValueError:
             h = self.fix["height"]
+        traced = {v: k for k, v in turn3d_texts().items()}.get(self.v_traced.get(), "front")
         self.fix = {"angle": self.v_angle.get(), "turn": float(self.turn_scale.get()),
                     "tilt": float(self.tilt_scale.get()), "zoom": self.v_zoom.get(), "resize": self.v_resize.get(),
-                    "height": h, "inplace": self.v_inplace.get(), "ground": self.v_ground.get()}
+                    "height": h, "inplace": self.v_inplace.get(), "ground": self.v_ground.get(),
+                    "view": float(self.view_scale.get()), "traced": traced, "flips": self.fix.get("flips") or {}}
         self.rebuild()
         self.render()
 
@@ -951,6 +1000,30 @@ class Player:
         self.fix_lbl.configure(text=text, fg=hud.GREEN)
         unsaved = self.fixing() and self.fix != self.saved_fix
         self.save_btn.configure(text="Save Fixed Trace  *" if unsaved else "Save Fixed Trace")
+
+    def flip_depth(self):
+        """v3.4: the picked joint goes the other way (toward / away from the camera) from the key at or before the
+        current frame; the keys after it follow from there."""
+        if not self.raw_keys:
+            return
+        f = self.current_frame()
+        k = max((kf for kf, _ in self.raw_keys if kf <= f), default=self.raw_keys[0][0])
+        j = self.v_flipj.get()
+        flips = {fr: list(js) for fr, js in (self.fix.get("flips") or {}).items()}
+        cur = set(flips.get(str(k), ()))
+        cur ^= {j}
+        if cur:
+            flips[str(k)] = sorted(cur)
+        else:
+            flips.pop(str(k), None)
+        self.fix = dict(self.fix, flips=flips)
+        if not turning(self.fix):
+            self.fix_lbl.configure(text="Turn the figure first (the Turn slider), then flip a joint that goes the "
+                                        "wrong way.", fg=hud.AMBER)
+            return
+        self.fix_changed()
+        self.fix_lbl.configure(text=f"{j} flipped from key {k}" + ("" if j in cur else " (back as it was)")
+                               + ".  " + self.fix_lbl.cget("text"), fg=hud.GREEN)
 
     def auto(self):
         if len(self.raw_keys) < 2:
@@ -1045,7 +1118,7 @@ class Player:
             if fx:   # its own saved fix settings, applied to its trace (what PLAY / FIX shows for it)
                 fk, info = apply_fix(keys, fx)
                 o["fmotion"], o["flook"] = Motion(fk), Look(fk)
-                o["fix_changes"] = bool(fx.get("resize") or fx.get("inplace") or fx.get("zoom")
+                o["fix_changes"] = bool(fx.get("resize") or fx.get("inplace") or fx.get("zoom") or turning(fx)
                                         or (fx.get("angle") and (fx.get("turn") or fx.get("tilt"))))
                 if fx.get("ground", True) and "ground" in info:
                     o["fground"] = (info["ground"], info["ground_reach"])
