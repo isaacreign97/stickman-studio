@@ -119,7 +119,8 @@ frame the picked character in one click; **Cuts** jumps between shots instead of
 camera tool (drag to move it, right-drag to roll it) and **V** to look through it. Exports go through the camera.
 
 **Export:** GIF, MP4 video, PNG frames (transparent if you like), pose data (JSON / CSV) and **sprite sheets** with
-JSON metadata (frame positions, timing and pivots) for Unity and other engines.
+JSON metadata (frame positions, timing and pivots) for Unity and other engines. A move with several traced characters can
+also be exported as one `<move>_all_poses.json`: every character, frame by frame, on one clock.
 
 ![A sprite sheet of the black fighter's attack, exported from the duel](docs/sprite_sheet_example.png)
 

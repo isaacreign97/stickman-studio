@@ -142,6 +142,7 @@ class ExportDialog:
                         ("stickman_png", "Stickman pictures: <move>_stickman\\<move>_stickman_0001.png …"),
                         ("overlay_png", "Your trace on the reference frames: <move>_overlay\\<move>_overlay_f05.png …"),
                         ("characters", "Every traced character of a multi-character move (in <move>\\characters\\)"),
+                        ("combined_json", "Every character in one file: <move>_all_poses.json (one clock, frame by frame)"),
                         ("scene_png", "Scene pictures: every character together, <move>_scene\\<move>_scene_0001.png …")):
             v = tk.BooleanVar(w, value=bool(self.s[k]))
             self.flags[k] = v
@@ -228,6 +229,8 @@ class ExportDialog:
             parts.append(f"{n}_stickman\\{n}_stickman_0001.png")
         if s["overlay_png"]:
             parts.append(f"{n}_overlay\\{n}_overlay_f01.png")
+        if s["characters"] and s["combined_json"]:
+            parts.append(f"{n}_all_poses.json (multi-character moves)")
         self.names_lbl.configure(text="  ·  ".join(parts) + f"    ({project.plural(len(ds), 'move')} ticked)")
 
     def tick_traced(self):
