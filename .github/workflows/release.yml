@@ -1,7 +1,9 @@
 # Builds the Windows download on a Windows machine and puts it on a DRAFT release.
 # Start it either way:
 #   * on GitHub: Actions -> Windows release -> Run workflow (no commands needed), or
-#   * by pushing a tag like v3.4.
+#   * by pushing a tag like v3.4, or
+#   * by itself, when a change to studio.py (a new VERSION) or to this file reaches main: then only if that
+#     version has no release yet, so an existing release is never changed by an ordinary push.
 # The version comes from VERSION in stickman_studio/studio.py; the release notes from
 # .github/release-notes/v<version>.md. Check the draft, then publish it (that makes the tag if there isn't one).
 name: Windows release
@@ -9,6 +11,8 @@ name: Windows release
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths: ["stickman_studio/studio.py", ".github/workflows/release.yml"]   # a new version on main
   workflow_dispatch:
 
 permissions:
@@ -70,7 +74,9 @@ jobs:
           $notes = ".github/release-notes/$tag.md"
           if (-not (Test-Path $notes)) { $notes = $null }
           $existing = @(gh release list --limit 100 --json tagName | ConvertFrom-Json | ForEach-Object { $_.tagName }) -contains $tag
-          if ($existing) {
+          if ($existing -and "${{ github.ref_type }}" -eq "branch" -and "${{ github.event_name }}" -eq "push") {
+            "$tag already has a release: nothing to do (Run workflow or a tag push replaces its zip)"
+          } elseif ($existing) {
             gh release upload $tag $zip --clobber
             "Added the zip to the existing $tag release"
           } elseif ($notes) {
