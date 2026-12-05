@@ -113,7 +113,8 @@ ready-to-use `.zip`.
 | **5 Animate** | Animate without a video: drag joints to pose (bones never stretch by accident), set keys and let the in-betweens be made; draw frame by frame with onion skin and layers; paint pictures; rig your own drawings to the skeleton; several characters, a shared timeline, branching stories and a library of reusable characters and props. |
 
 **Export:** GIF, MP4 video, PNG frames (transparent if you like), pose data (JSON / CSV) and **sprite sheets** with
-JSON metadata (frame positions, timing and pivots) for Unity and other engines.
+JSON metadata (frame positions, timing and pivots) for Unity and other engines. A move with several traced characters can
+also be exported as one `<move>_all_poses.json`: every character, frame by frame, on one clock.
 
 ![A sprite sheet of the black fighter's attack, exported from the duel](docs/sprite_sheet_example.png)
 
